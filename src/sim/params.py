@@ -92,9 +92,11 @@ class MassModel:
     x_from_aft: np.ndarray = field(default_factory=lambda: np.array(_X_AFT, float))
     mass: np.ndarray = field(default_factory=lambda: np.array(_MASS, float))
     # Entries of the table that are propellant and drain during the burn.
-    # ASSUMED: index 12 = 120 kg LOX at 4.2 m, index 14 = 50 kg RP-1 at 4.9 m
-    # (O/F = 2.4, typical for LOX/RP-1). The whole entry is treated as propellant.
-    propellant_indices: tuple = (12, 14)
+    # GIVEN (professor's propellant clarification, Project_extra_info.txt):
+    #   fuel     = 70 kg at 2.3 m from the aft end  -> index 6
+    #   oxidizer = 120 kg at 4.2 m from the aft end -> index 12
+    # Both drain in proportion (fixed mixture ratio), as the clarification says.
+    propellant_indices: tuple = (6, 12)
 
 
 # --------------------------------------------------------------------------
@@ -131,11 +133,12 @@ class Launch:
 # --------------------------------------------------------------------------
 @dataclass
 class Environment:
-    earth_rate: float = 7.2921159e-5     # rad/s
-    earth_radius: float = 6371000.0      # m, used for gravity vs altitude
-    include_earth_coriolis: bool = True  # -2 Omega x v in the east-up plane
-    include_jet_damping: bool = True     # variable-mass (Coriolis) jet damping moment
-    latitude_gravity: bool = True        # Somigliana normal gravity (includes centrifugal)
+    earth_rate: float = 7.2921159e-5     # rad/s, Earth rotation rate Omega (constant, not in slides)
+    earth_radius: float = 6378137.0      # m, R in g = mu/(R+h)^2 (W11-L02 slide 37; value not in slides)
+    earth_mu: float = 3.986004418e14     # m^3/s^2, mu in g = mu/r^2 (W11-L02 slide 37; value not in slides)
+    include_earth_coriolis: bool = True  # -2 Omega x v (W05-L02 slide 18 rotating-frame derivative)
+    # Variable-mass jet damping is NOT in the course slides -> off by default (kept as a switch only).
+    include_jet_damping: bool = False
 
 
 # --------------------------------------------------------------------------
@@ -144,7 +147,10 @@ class Environment:
 @dataclass
 class AeroOptions:
     include_boattail_lift: bool = True   # Barrowman transition term (negative C_N)
-    damping_components: str = "fins"     # "fins" (Barrowman eq. 3-115) or "all"
+    # Pitch damping from every lifting component's local alpha = q*d/V (clarification:
+    # "derive all the aerodynamic stability derivatives from the locations of lift
+    # generating surfaces relative to the center of mass"). "fins" keeps only the fins.
+    damping_components: str = "all"
     cd_scale: float = 1.0                # multiplies zero-lift drag coefficient
     cna_scale: float = 1.0               # multiplies total normal-force slope
     cp_shift: float = 0.0                # m, added to center of pressure (+ = aft)
@@ -153,6 +159,20 @@ class AeroOptions:
 # --------------------------------------------------------------------------
 # Integrator / run settings
 # --------------------------------------------------------------------------
+@dataclass
+class Turbulence:
+    """Dryden / O-U turbulence (W13-L01 Dryden slides, Project Tips slides 8-10).
+
+    sigma_gust is the turbulence level: sigma_w = sigma_gust. The course gives
+    NO numeric value for it, so it is a free parameter (ASSUMED) to sweep or to
+    sample in the Monte Carlo. Length scales L_u, L_v, L_w and the sigma_u/sigma_w
+    ratio come from the W13-L01 altitude schedule.
+    """
+    sigma_gust: float = 1.5              # m/s, ASSUMED (no number in the course materials)
+    b_pitch: float = 8.0                 # m, length scale b for the q gust = rocket length (clarification)
+    enabled: bool = True
+
+
 @dataclass
 class SimSettings:
     dt: float = 0.005                    # s, fixed RK4 step (gusts are held over a step)
@@ -170,6 +190,7 @@ class RocketParams:
     launch: Launch = field(default_factory=Launch)
     environment: Environment = field(default_factory=Environment)
     aero: AeroOptions = field(default_factory=AeroOptions)
+    turbulence: Turbulence = field(default_factory=Turbulence)
     sim: SimSettings = field(default_factory=SimSettings)
 
     def copy(self) -> "RocketParams":

@@ -20,13 +20,13 @@ from dynamics import RocketModel
 
 DIAG_KEYS = ["mass", "x_cg", "Iyy", "x_cp", "static_margin", "thrust", "drag", "normal",
              "cd", "alpha", "gamma", "airspeed", "mach", "qbar", "rho",
-             "M_aero", "M_damp", "M_jet", "prop"]
+             "M_aero", "M_damp", "M_jet", "prop", "xdot", "hdot", "u_g", "w_g", "q_g"]
 
 
 @dataclass
 class SimResult:
     t: np.ndarray
-    state: np.ndarray                     # columns: x, h, vx, vh, theta, q
+    state: np.ndarray                     # columns: x, h, u, w, theta, q (u, w on body axes)
     diag: dict                            # time histories of DIAG_KEYS
     events: dict = field(default_factory=dict)
 
@@ -36,9 +36,13 @@ class SimResult:
     @property
     def h(self): return self.state[:, 1]
     @property
-    def vx(self): return self.state[:, 2]
+    def u(self): return self.state[:, 2]
     @property
-    def vh(self): return self.state[:, 3]
+    def w(self): return self.state[:, 3]
+    @property
+    def vx(self): return self.diag["xdot"]
+    @property
+    def vh(self): return self.diag["hdot"]
     @property
     def theta(self): return self.state[:, 4]
     @property
@@ -82,7 +86,8 @@ def run_simulation(params, disturbance=None, rng=None, verbose=False) -> SimResu
             diags[k].append(d[k])
         return d
 
-    gust = dist.step(0.0, sim.dt, FlightCondition(0.0, s[1], 0.0, 0.0, 1.2, s[4], L_vehicle))
+    h_site = model.h0
+    gust = dist.step(0.0, sim.dt, FlightCondition(0.0, s[1], 0.0, 0.0, 1.2, s[4], L_vehicle, 0.0))
     last = record(t, s, gust)
     left_rail = False
     step = 0
@@ -93,7 +98,8 @@ def run_simulation(params, disturbance=None, rng=None, verbose=False) -> SimResu
         if t < t_burn < t + dt:
             dt = t_burn - t
 
-        cond = FlightCondition(t, s[1], last["airspeed"], last["mach"], last["rho"], s[4], L_vehicle)
+        cond = FlightCondition(t, s[1], last["airspeed"], last["mach"], last["rho"], s[4], L_vehicle,
+                               s[1] - h_site)
         gust = dist.step(t, dt, cond)
         s_new = _rk4(model.derivatives, t, s, dt, gust)
         t_new = t + dt
@@ -117,11 +123,13 @@ def run_simulation(params, disturbance=None, rng=None, verbose=False) -> SimResu
             events["target_speed"] = _interp(math.hypot(s[2], s[3]), math.hypot(s_new[2], s_new[3]),
                                              s[1], s_new[1], target)
 
-        apogee = left_rail and s[3] > 0.0 >= s_new[3]
+        hd0 = model.earth_velocity(s)[1]
+        hd1 = model.earth_velocity(s_new)[1]
+        apogee = left_rail and hd0 > 0.0 >= hd1
         if apogee:
-            events["apogee_time"] = _interp(t, t_new, s[3], s_new[3], 0.0)
-            events["apogee_altitude"] = _interp(s[1], s_new[1], s[3], s_new[3], 0.0)
-            events["apogee_x"] = _interp(s[0], s_new[0], s[3], s_new[3], 0.0)
+            events["apogee_time"] = _interp(t, t_new, hd0, hd1, 0.0)
+            events["apogee_altitude"] = _interp(s[1], s_new[1], hd0, hd1, 0.0)
+            events["apogee_x"] = _interp(s[0], s_new[0], hd0, hd1, 0.0)
 
         impact = left_rail and s_new[1] < model.h0
         t, s = t_new, s_new

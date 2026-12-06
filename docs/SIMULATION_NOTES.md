@@ -1,5 +1,12 @@
 # TREL Rocket Flight Dynamics: Simulation Notes
 
+> **Update (2026-12-06):** the code now lives in `src/sim/`. The equations, their slide sources and the
+> assumptions are documented in `docs/EOM_and_Disturbances.pdf` (built by `docs/make_eom_pdf.py`), which
+> supersedes sections 2-4 below. Main changes: propellant entries fixed to the professor's values
+> (70 kg fuel at 2.3 m, 120 kg oxidizer at 4.2 m; the rocket is now stable for the whole burn), body-axis
+> EOMs from W07-L01 slide 4, g = mu/r^2, Dryden O-U turbulence in `disturbances.py`, and `montecarlo.py`
+> for the apogee histograms. Run `python main.py --turb 1.5` and `python montecarlo.py --n 200`.
+
 ASE 367K Term Project, Option 2 (Acme Rocket Company). Due Monday 2026-12-07, 11:59 pm.
 
 This file documents the nominal 2D dynamics code in this folder. It covers the physics model, every assumption, the inputs that may be wrong or are missing, the results so far, and the work that is left.

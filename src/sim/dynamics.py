@@ -1,26 +1,35 @@
 """
-dynamics.py - 2D (east-up plane) rigid-body equations of motion.
+dynamics.py - 2D (east-up plane) nonlinear longitudinal rigid-body equations of motion.
 
-Frame: flat, Earth-fixed, rotating frame at the launch site.
-    x = east of the launch point (m), h = altitude above MSL (m)
-State vector:
-    s = [x, h, vx, vh, theta, q]
-    theta = pitch angle of the body axis above the east horizon (rad)
-            (pi/2 = vertical, < pi/2 = leaning east)
-    q     = d(theta)/dt (rad/s), + nose toward vertical-then-west
+Every equation is from the course materials; see docs/EOM_and_Disturbances.pdf.
 
-Body unit vectors in the plane:
-    e_b = ( cos theta, sin theta)   along the body, toward the nose
-    n_b = (-sin theta, cos theta)   body normal (e_b rotated +90 deg)
+Body axes (aircraft convention, W07-L01 slide 4):
+    x_b along the rocket axis toward the nose
+    z_b perpendicular to it, in the east-up plane, on the "lower" side
+        x_b = ( cos theta,  sin theta)   in (east, up)
+        z_b = ( sin theta, -cos theta)
+    theta = pitch angle of x_b above the east horizon (pi/2 = vertical).
 
-Angle of attack: alpha = theta - gamma_air, gamma_air = direction of the
-air-relative velocity. alpha > 0 means the nose is above the velocity
-vector, which produces a normal force along +n_b.
+State vector  s = [x, h, u, w, theta, q]
+    x : east of the launch point (m)          h : altitude above MSL (m)
+    u, w : inertial (Earth-relative) velocity on x_b, z_b (m/s)
+    theta : pitch angle (rad)                 q : pitch rate (rad/s)
 
-Forces: thrust (along e_b, optional misalignment), axial drag (-e_b),
-normal force (+n_b), gravity, Earth Coriolis.
-Moments about the CG: normal force acting at the CP, Barrowman pitch
-damping, jet damping, thrust misalignment.
+Nonlinear longitudinal EOMs (W07-L01 slide 4 with p = r = phi = 0):
+    X = m (u_dot + q w + g sin theta)      ->  u_dot = X/m - q w - g sin theta
+    Z = m (w_dot - q u - g cos theta)      ->  w_dot = Z/m + q u + g cos theta
+    M = Iyy q_dot                          ->  q_dot = M / Iyy
+    q = theta_dot
+Position (rotate body velocity to east-up):
+    x_dot = u cos theta + w sin theta,   h_dot = u sin theta - w cos theta
+Rotating Earth: W05-L02 slide 18 (h_I_dot = H h_B_dot + omega x h) applied twice gives
+the Coriolis acceleration -2 Omega x v, Omega = Omega (0, cos L, sin L) in (E, N, U):
+    a_east = -2 Omega cos L * h_dot,     a_up = +2 Omega cos L * x_dot
+(the north component is out of plane and dropped, as the clarification allows).
+Gravity: g = mu / (R + h)^2 (W11-L02 slide 37, round-Earth gravity model).
+
+Gusts (W13-L01 "Deterministic Gusts", Project Tips slide 3): the aero forces use
+the air-relative states u_a = u - u_g, w_a = w - w_g, q_a = q - q_g.
 """
 import math
 
@@ -31,11 +40,7 @@ from atmosphere import atmosphere
 from mass_props import MassProperties
 from propulsion import Engine
 
-V_MIN = 1.0   # m/s, below this the aero angles are undefined and aero moments are ignored
-
-
-def _wrap(a: float) -> float:
-    return (a + math.pi) % (2.0 * math.pi) - math.pi
+V_MIN = 1.0   # m/s, below this alpha is undefined and the aero moments are switched off
 
 
 class RocketModel:
@@ -47,24 +52,12 @@ class RocketModel:
 
         L = params.launch
         env = params.environment
-        lat = math.radians(L.latitude_deg)
-        self.lat = lat
-
-        # Gravity at the launch latitude (Somigliana; includes centrifugal effect)
-        if env.latitude_gravity:
-            s2 = math.sin(lat) ** 2
-            self.g_surface = 9.7803253359 * (1 + 0.00193185265241 * s2) / math.sqrt(1 - 0.00669437999013 * s2)
-        else:
-            self.g_surface = 9.80665
+        self.lat = math.radians(L.latitude_deg)
+        self.mu = env.earth_mu
         self.Re = env.earth_radius
+        self.two_omega_cosL = (2.0 * env.earth_rate * math.cos(self.lat)
+                               if env.include_earth_coriolis else 0.0)
 
-        # Coriolis in the east-up plane: a = -2 Omega x v with Omega = Omega(0, cos L, sin L) in ENU
-        #   a_east = -2 Omega cos(L) v_up       (westward drift while climbing)
-        #   a_up   = +2 Omega cos(L) v_east     (Eotvos term)
-        #   a_north = -2 Omega sin(L) v_east     -> out of plane, dropped for 2D
-        self.two_omega_cosL = 2.0 * env.earth_rate * math.cos(lat) if env.include_earth_coriolis else 0.0
-
-        # Launch rail
         el = math.radians(L.elevation_deg)
         self.theta0 = el if L.azimuth == "east" else math.pi - el
         self.rail_dir = (math.cos(self.theta0), math.sin(self.theta0))
@@ -76,96 +69,98 @@ class RocketModel:
         return np.array([self.x0, self.h0, 0.0, 0.0, self.theta0, 0.0])
 
     def gravity(self, h: float) -> float:
-        return self.g_surface * (self.Re / (self.Re + h)) ** 2
+        r = self.Re + h
+        return self.mu / (r * r)
 
     def on_rail(self, s) -> bool:
         along = (s[0] - self.x0) * self.rail_dir[0] + (s[1] - self.h0) * self.rail_dir[1]
         return along < self.rail_length
 
+    @staticmethod
+    def earth_velocity(s):
+        """(x_dot, h_dot) from the body velocities."""
+        _, _, u, w, th, _ = s
+        ct, st = math.cos(th), math.sin(th)
+        return u * ct + w * st, u * st - w * ct
+
     # ------------------------------------------------------------------
     def derivatives(self, t: float, s, gust, want_diag: bool = False):
-        """Return ds/dt (and a diagnostics dict if want_diag)."""
-        x, h, vx, vh, theta, q = s
+        x, h, u, w, theta, q = s
         p = self.p
+        ct, st = math.cos(theta), math.sin(theta)
+        xdot, hdot = u * ct + w * st, u * st - w * ct
 
-        # Mass properties and propulsion
+        # Mass properties and propulsion (Project Tips slides 11-12)
         prop = self.massprops.propellant_remaining(t)
         burning = t < self.massprops.burn_time
         m, x_cg, Iyy = self.massprops.at(prop)
         atm = atmosphere(h)
         T = self.engine.thrust(atm.p, burning)
-
-        # Body axes
-        ct, st = math.cos(theta), math.sin(theta)
-        eb = (ct, st)
-        nb = (-st, ct)
-
-        # Air-relative velocity (steady wind in Earth frame + body-axis gusts)
-        wx = gust.wind_east + gust.u_g * eb[0] + gust.w_g * nb[0]
-        wh = gust.wind_up + gust.u_g * eb[1] + gust.w_g * nb[1]
-        vax, vah = vx - wx, vh - wh
-        V = math.hypot(vax, vah)
-        mach = V / atm.a
-        qbar = 0.5 * atm.rho * V * V
-        S = self.aero.S_ref
-
-        if V > V_MIN:
-            gamma_a = math.atan2(vah, vax)
-            alpha = _wrap(theta - gamma_a)
-        else:
-            gamma_a = theta
-            alpha = 0.0
-
-        Re = atm.rho * V * self.aero.L / atm.mu
-        cd = self.aero.cd0(mach, Re, burning)
-        A_force = qbar * S * cd                         # axial drag, along -e_b
-        N_force = qbar * S * self.aero.CNa * math.sin(alpha)   # normal force, along +n_b
-        x_cp = self.aero.Xcp
-
-        # Thrust with optional misalignment
-        dlt = self.engine.misalignment
-        T_ax, T_n = T * math.cos(dlt), T * math.sin(dlt)
-
         g = self.gravity(h)
 
-        if self.on_rail(s):
-            # Constrained to the rail: 1-D motion, no rotation
-            F_along = T_ax - A_force - m * g * self.rail_dir[1]
-            v_along = vx * self.rail_dir[0] + vh * self.rail_dir[1]
-            a_along = F_along / m
-            if v_along <= 0.0 and a_along < 0.0:      # rocket sits on the pad until thrust > weight
-                a_along = 0.0
-            ax, ah = a_along * self.rail_dir[0], a_along * self.rail_dir[1]
-            dtheta, dq = 0.0, 0.0
-            M_aero = M_damp = M_jet = M_thr = 0.0
-        else:
-            Fx = (T_ax - A_force) * eb[0] + (T_n + N_force) * nb[0]
-            Fh = (T_ax - A_force) * eb[1] + (T_n + N_force) * nb[1]
-            ax = Fx / m - self.two_omega_cosL * vh
-            ah = Fh / m - g + self.two_omega_cosL * vx
+        # Air-relative states (gusts subtracted). A steady Earth-frame wind, if any,
+        # is rotated into body axes and added to the body gusts.
+        ug = gust.u_g + gust.wind_east * ct + gust.wind_up * st
+        wg = gust.w_g + gust.wind_east * st - gust.wind_up * ct
+        ua, wa, qa = u - ug, w - wg, q - gust.q_g
+        V = math.hypot(ua, wa)
+        alpha = math.atan2(wa, ua) if V > V_MIN else 0.0
+        mach = V / atm.a
+        qbar = 0.5 * atm.rho * V * V                    # W11-L01: Q = 1/2 rho v^2
+        S = self.aero.S_ref
 
-            # Pitch moments about the CG (+ = increases theta)
-            M_aero = -N_force * (x_cp - x_cg)
-            if V > V_MIN:
-                q_air = q - gust.q_g
-                M_damp = -qbar * S * self.aero.damping_sum(x_cg) * q_air / V
+        # Aerodynamic forces in body axes
+        Re_num = atm.rho * V * self.aero.L / atm.mu
+        cd = self.aero.cd0(mach, Re_num, burning)
+        A_force = qbar * S * cd                         # W11-L01: D = C_D A rho v^2 / 2 (axial)
+        N_force = qbar * S * self.aero.CNa * alpha      # Barrowman: C_N = C_N_alpha * alpha
+        X_aero = -A_force
+        Z_aero = -N_force                               # +alpha -> force toward -z_b
+
+        dlt = self.engine.misalignment
+        X_T, Z_T = T * math.cos(dlt), -T * math.sin(dlt)
+
+        # Coriolis acceleration (east, up) projected on body axes
+        a_ce = -self.two_omega_cosL * hdot
+        a_cu = +self.two_omega_cosL * xdot
+        a_cx = a_ce * ct + a_cu * st
+        a_cz = a_ce * st - a_cu * ct
+
+        if self.on_rail(s):
+            # On the rail: motion only along x_b, no rotation, cannot slide back
+            u_dot = (X_T + X_aero) / m - g * st + a_cx
+            if u <= 0.0 and u_dot < 0.0:
+                u_dot = 0.0
+            w_dot, q_dot, theta_dot = 0.0, 0.0, 0.0
+            M_alpha = M_damp = M_jet = M_thr = 0.0
+        else:
+            # W07-L01 slide 4 (p = r = phi = 0) + Coriolis
+            u_dot = (X_T + X_aero) / m - q * w - g * st + a_cx
+            w_dot = (Z_T + Z_aero) / m + q * u + g * ct + a_cz
+
+            # Pitch moment about the CG (+ = nose up)
+            M_alpha = -N_force * (self.aero.Xcp - x_cg)          # static (C_m_alpha)
+            if V > V_MIN:                                          # damping (C_m_q), uses q_a
+                M_damp = -qbar * S * self.aero.damping_sum(x_cg) * qa / V
             else:
                 M_damp = 0.0
             l_exit = self.massprops.nozzle_exit_x - x_cg
             M_jet = (-self.engine.mdot * l_exit ** 2 * q
                      if (burning and p.environment.include_jet_damping) else 0.0)
-            M_thr = -T_n * l_exit
-            dtheta = q
-            dq = (M_aero + M_damp + M_jet + M_thr) / Iyy
+            M_thr = Z_T * l_exit                                   # misalignment force at the nozzle exit
+            q_dot = (M_alpha + M_damp + M_jet + M_thr) / Iyy
+            theta_dot = q
 
-        ds = np.array([vx, vh, ax, ah, dtheta, dq])
+        ds = np.array([xdot, hdot, u_dot, w_dot, theta_dot, q_dot])
         if not want_diag:
             return ds
 
-        diag = dict(mass=m, x_cg=x_cg, Iyy=Iyy, x_cp=x_cp,
-                    static_margin=(x_cp - x_cg) / self.aero.d_ref,
+        gamma = math.atan2(hdot, xdot) if math.hypot(xdot, hdot) > 1e-9 else theta
+        diag = dict(mass=m, x_cg=x_cg, Iyy=Iyy, x_cp=self.aero.Xcp,
+                    static_margin=(self.aero.Xcp - x_cg) / self.aero.d_ref,
                     thrust=T, drag=A_force, normal=N_force, cd=cd,
-                    alpha=alpha, gamma=gamma_a, airspeed=V, mach=mach, qbar=qbar,
-                    rho=atm.rho, M_aero=M_aero, M_damp=M_damp, M_jet=M_jet,
-                    prop=prop, accel_x=ax, accel_h=ah)
+                    alpha=alpha, gamma=gamma, airspeed=V, mach=mach, qbar=qbar,
+                    rho=atm.rho, M_aero=M_alpha, M_damp=M_damp, M_jet=M_jet,
+                    prop=prop, xdot=xdot, hdot=hdot,
+                    u_g=gust.u_g, w_g=gust.w_g, q_g=gust.q_g)
         return ds, diag

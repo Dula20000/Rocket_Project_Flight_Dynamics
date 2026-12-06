@@ -4,6 +4,7 @@ main.py - nominal (no turbulence, no Monte Carlo) TREL rocket flight.
     python main.py              # run, print summary, save and show plots
     python main.py --no-show    # save plots without opening windows
     python main.py --elev 85    # change the launch-rail elevation (deg)
+    python main.py --turb 1.5 --seed 3   # Dryden turbulence, sigma_gust = 1.5 m/s
 """
 import argparse
 
@@ -13,6 +14,7 @@ import numpy as np
 from dynamics import RocketModel
 from params import RocketParams
 from simulate import run_simulation, print_summary
+from disturbances import DrydenTurbulence
 
 
 def vehicle_report(params):
@@ -41,7 +43,7 @@ def vehicle_report(params):
 
 def make_plots(res, show=True, fname="trel_nominal.png"):
     t, d = res.t, res.diag
-    fig, ax = plt.subplots(3, 3, figsize=(15, 11))
+    fig, ax = plt.subplots(4, 3, figsize=(15, 14))
     ax = ax.ravel()
 
     ax[0].plot(t, res.h / 1e3); ax[0].axhline(35, ls="--", c="r")
@@ -77,6 +79,13 @@ def make_plots(res, show=True, fname="trel_nominal.png"):
     ax[8].plot(t, d["qbar"] / 1e4, label=r"$\bar q$ [10 kPa]")
     ax[8].set(xlabel="t [s]", title="Forces"); ax[8].legend()
 
+    ax[9].plot(t, d["u_g"], label="$u_g$"); ax[9].plot(t, d["w_g"], label="$w_g$")
+    ax[9].set(xlabel="t [s]", ylabel="m/s", title="Gust velocities (body axes)"); ax[9].legend()
+    ax[10].plot(t, np.degrees(d["q_g"]))
+    ax[10].set(xlabel="t [s]", ylabel="deg/s", title="Pitch-rate gust $q_g$")
+    ax[11].plot(t, d["hdot"], label=r"$\dot h$"); ax[11].plot(t, d["xdot"], label=r"$\dot x$")
+    ax[11].set(xlabel="t [s]", ylabel="m/s", title="Earth-frame velocity"); ax[11].legend()
+
     for a_ in ax:
         a_.grid(alpha=0.3)
     fig.tight_layout()
@@ -90,6 +99,8 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--elev", type=float, default=None, help="rail elevation, deg")
     ap.add_argument("--no-show", action="store_true")
+    ap.add_argument("--turb", type=float, default=None, help="Dryden sigma_gust, m/s (off if omitted)")
+    ap.add_argument("--seed", type=int, default=0)
     args = ap.parse_args()
 
     p = RocketParams()
@@ -97,6 +108,12 @@ if __name__ == "__main__":
         p.launch.elevation_deg = args.elev
 
     vehicle_report(p)
-    res = run_simulation(p)
+    if args.turb is not None:
+        dist = DrydenTurbulence(args.turb, p.turbulence.b_pitch)
+        res = run_simulation(p, dist, np.random.default_rng(args.seed))
+        fname = "trel_turbulence.png"
+    else:
+        res = run_simulation(p)
+        fname = "trel_nominal.png"
     print_summary(res)
-    make_plots(res, show=not args.no_show)
+    make_plots(res, show=not args.no_show, fname=fname)
