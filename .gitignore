@@ -8,3 +8,4 @@ venv/
 slprj/
 .DS_Store
 Thumbs.db
+results/map_tiles/
