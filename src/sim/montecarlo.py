@@ -28,7 +28,9 @@ TOL_LEN = 0.002     # m
 def dispersed_params(rng, sigma):
     p = RocketParams().copy()
     n = p.mass.mass.size
-    p.mass.mass = np.maximum(p.mass.mass + rng.uniform(-TOL_MASS, TOL_MASS, n), 0.0)
+    dm = rng.uniform(-TOL_MASS, TOL_MASS, n)
+    dm[p.mass.mass == 0.0] = 0.0          # the 0 kg table entry stays 0 (no clipping bias)
+    p.mass.mass = p.mass.mass + dm
     p.mass.x_from_aft = p.mass.x_from_aft + rng.uniform(-TOL_LEN, TOL_LEN, n)
     g = p.geometry
     for name in ("nose_length", "body_length", "aft_length", "body_diameter",

@@ -78,8 +78,9 @@ def run_simulation(params, disturbance=None, rng=None, verbose=False) -> SimResu
     events = {"reached_target": False, "burnout_time": t_burn}
     ts, states, diags = [], [], {k: [] for k in DIAG_KEYS}
 
-    def record(t_, s_, gust_):
-        _, d = model.derivatives(t_, s_, gust_, want_diag=True)
+    def record(t_, s_, gust_, d=None):
+        if d is None:
+            _, d = model.derivatives(t_, s_, gust_, want_diag=True)
         ts.append(t_)
         states.append(s_.copy())
         for k in DIAG_KEYS:
@@ -134,8 +135,11 @@ def run_simulation(params, disturbance=None, rng=None, verbose=False) -> SimResu
         impact = left_rail and s_new[1] < model.h0
         t, s = t_new, s_new
 
+        # Flight condition for the next gust update is refreshed EVERY step, independent
+        # of how often results are stored (record_every only thins the output).
+        _, last = model.derivatives(t, s, gust, want_diag=True)
         if step % sim.record_every == 0 or apogee or impact:
-            last = record(t, s, gust)
+            record(t, s, gust, last)
 
         if (apogee and sim.stop_at == "apogee") or impact:
             if impact:

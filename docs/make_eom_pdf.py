@@ -217,7 +217,7 @@ d.flag("C_D(M, Re) is a zero-lift component build-up (skin friction, base drag, 
 d.h2("7.4 Pitching moment and the stability derivatives")
 d.p("The clarification asks to derive all stability derivatives from the locations of the lifting surfaces "
     "relative to the CG and from I_yy [CL]. Each component i (C_N_alpha,i at X_i) produces a normal force at "
-    "its own location. Its local angle of attack is alpha plus the rotation-induced q_a (X_cg - X_i)/V, so "
+    "its own location. Its local angle of attack is alpha plus the rotation-induced q_a (X_i - X_cg)/V (a nose-up rate moves the tail down, raising its local alpha), so "
     "summing the moments about the CG gives:")
 d.eq(r"$M = -\bar q S C_{N_\alpha}\,\alpha\,(X_{cp} - X_{cg})\ -\ \bar q S\left[\sum_i C_{N_\alpha,i}"
      r"(X_i - X_{cg})^2\right]\frac{q_a}{V}$", "(7.10)")
@@ -227,7 +227,8 @@ d.p("A positive static margin (X_cp > X_cg) gives C_m_alpha < 0 (weathercock sta
     "margin slides). Pitch damping uses q_a = q - q_g, so the pitch gust acts through C_m_q exactly as in "
     "the [PT] slide 4 moment equation.")
 d.flag("This damping derivation is our own derivation from the clarification's instruction; the slides do not "
-       "print a rocket C_m_q formula. All three Barrowman components are summed (damping_components='all').")
+       "print a rocket C_m_q formula. All three Barrowman components are summed (damping_components='all'). "
+       "The M_alpha_dot term of PT slide 4 is not modelled (Barrowman gives no alpha_dot derivative).")
 
 # ---------------------------------------------------------------- 8
 d.h1("8. Turbulence (disturbance) model")
@@ -259,7 +260,7 @@ d.p("With c = pi V / 4b, the code applies the same exact-solution idea as [PT] s
 d.eq(r"$q_g(t+h) = e^{-ch}q_g(t) - \frac{\pi}{4b}\,\frac{1 - e^{-ch}}{ch}\,\left(w_g(t) - w_g(t-h)\right)$",
      "(8.6)")
 d.flag("(8.6) is our exact discretization of the slide 9 filter (it assumes w_g changes linearly over a step); "
-       "it reduces to (8.5) for small ch. At V = 700 m/s, ch = 0.43 per 5 ms step, so the plain Euler form "
+       "it reduces to (8.5) for small ch. At V = 700 m/s, ch = 0.34 per 5 ms step, so the plain Euler form "
        "would be noticeably off.")
 d.h2("8.3 Turbulence level versus altitude and speed (task b)")
 d.p("Altitude schedule from [W13-L01] (h is height above ground in feet):")
@@ -303,9 +304,15 @@ d.bullets([
     "([W13-L02]: Euler error and stability; Runge-Kutta for better convergence).",
     "Gusts use the exact exponential updates (8.4), (8.6), which are stable for any V h / L ([PT] slide 10).",
     "[PT] slide 10 also suggests a semi-exact pitch-damping update when damping is fast. Here the damping "
-    "rate q_bar S d^2 |C_m_q| / (2 V I_yy) is at most about 0.5 1/s, far below 1/h = 200 1/s, so RK4 is stable "
+    "rate q_bar S d^2 |C_m_q| / (2 V I_yy) is at most about 0.84 1/s, far below 1/h = 200 1/s, so RK4 is stable "
     "without it.",
     "Convergence check (nominal, no gusts): h = 5 ms and h = 1 ms give apogees within 0.1 m.",
+    "Independent check: the original Earth-frame (vx, vh) formulation and the body-axis (u, w) EOMs give the "
+    "same calm-air apogee to 0.1 m (26605.7 m vs 26605.7 m apogee, 4940.4 m vs 4940.5 m east) with the same inputs.",
+    "Coriolis check: a vertical launch drifts 217 m WEST by apogee with Coriolis on and 0 m with it off, "
+    "the direction -2 Omega x v predicts for a climbing rocket.",
+    "The gust generator is refreshed with the current airspeed every step, independent of how often output "
+    "is stored.",
     "Events (rail exit, burnout, 35 km crossing, apogee where h_dot = 0, impact) are found by linear "
     "interpolation between steps. Runs stop at apogee by default.",
 ])
@@ -339,7 +346,23 @@ d.table([
      f"{tur.diag['mach'].max():.2f}", f"{et['apogee_altitude']/1e3:.2f} km", f"{et['apogee_x']:.0f} m",
      "yes" if et["reached_target"] else "no"),
 ], [0.0, 1.75, 3.25, 4.0, 4.9, 5.95], size=8.2)
-if mc is not None:
+levels = [(1.0, "light"), (3.0, "moderate"), (6.0, "severe")]
+RES = os.path.join(HERE, "..", "results")
+if all(os.path.exists(os.path.join(RES, f"mc_sigma{s:g}.npy")) for s, _ in levels):
+    rows = [("sigma_gust", "N", "P(35 km)", "East at apogee: mean [95%]", "Apogee: mean [95%]")]
+    for s, nm in levels:
+        o = np.load(os.path.join(RES, f"mc_sigma{s:g}.npy"))
+        x, hh = o[:, 0], o[:, 1] / 1e3
+        rows.append((f"{s:g} m/s ({nm})", str(len(o)), f"{o[:, 2].mean():.3f}",
+                     f"{x.mean()/1e3:.2f} km [{np.percentile(x, 2.5)/1e3:.2f}, {np.percentile(x, 97.5)/1e3:.2f}]",
+                     f"{hh.mean():.2f} km [{np.percentile(hh, 2.5):.2f}, {np.percentile(hh, 97.5):.2f}]"))
+    d.p("Monte Carlo with the handout tolerances (masses +/-0.1 kg, positions and dimensions +/-2 mm, uniform) "
+        "and an independent turbulence realisation per run. The three sigma_gust values are assumed levels.")
+    d.table(rows, [0.0, 1.45, 1.9, 2.7, 4.75], size=8.2)
+    for f in ("fig_c_mc_sigma3.png", "fig_c_trajectories.png", "fig_c_map_moderate.png"):
+        if os.path.exists(os.path.join(RES, f)):
+            d.image(os.path.join(RES, f), 6.7)
+elif mc is not None:
     xa, ha = mc["x_apogee"], mc["h_apogee"]
     d.p(f"Monte Carlo (N = {int(mc['n'])}, tolerances of [TP], sigma_gust = {float(mc['sigma_gust'])} m/s): "
         f"P(reach 35 km) = {mc['reached'].mean():.2f}. East position at apogee: mean {xa.mean():.0f} m, 95 % "
